@@ -1,0 +1,10 @@
+.DS_Store
+.build/
+.swiftpm/
+__pycache__/
+*.pyc
+.webrtc-build-ios/
+.webrtc-build-android/
+out/
+artifacts/
+release-assets/

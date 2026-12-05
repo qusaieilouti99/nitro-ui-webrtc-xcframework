@@ -1,0 +1,87 @@
+name: Sync Upstream Chromium Stable
+
+on:
+  schedule:
+    # Biweekly on the 1st and 15th at 06:00 UTC
+    - cron: '0 6 1,15 * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Check latest Chromium Stable version without dispatching a build'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  check-and-dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Query ChromiumDash Stable release and dispatch build if newer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+
+          RELEASE_JSON=$(curl -fsSL "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=iOS&num=1")
+          echo "ChromiumDash response: ${RELEASE_JSON}"
+
+          eval "$(python3 - <<'PY' "$RELEASE_JSON"
+          import json, sys
+          data = json.loads(sys.argv[1])
+          if not data:
+              raise SystemExit("ChromiumDash returned empty release list")
+          entry = data[0]
+          milestone = str(entry["milestone"]).strip()
+          version = str(entry.get("version", "")).strip()
+          branch = str(entry.get("branch") or "").strip()
+          if not branch:
+              parts = version.split(".")
+              if len(parts) < 3 or not parts[2].isdigit():
+                  raise SystemExit(f"Could not extract Chromium branch from version '{version}'")
+              branch = parts[2]
+          print(f"MILESTONE={milestone}")
+          print(f"BRANCH={branch}")
+          print(f"CHROMIUM_VERSION={version}")
+          PY
+          )"
+
+          RELEASE_VERSION="${MILESTONE}.${BRANCH}.0"
+          CHROMIUM_BRANCH="branch-heads/${BRANCH}"
+          echo "Latest Chromium Stable: M${MILESTONE} (${CHROMIUM_VERSION}) -> ${CHROMIUM_BRANCH} -> tag ${RELEASE_VERSION}"
+
+          # Verify upstream WebRTC branch-head exists before dispatching
+          if ! git ls-remote --exit-code https://webrtc.googlesource.com/src "refs/${CHROMIUM_BRANCH}" >/dev/null 2>&1; then
+            echo "Upstream WebRTC ref refs/${CHROMIUM_BRANCH} not published yet; skipping."
+            exit 0
+          fi
+
+          # Skip if this milestone/branch has already been built/tagged
+          if git tag -l "${MILESTONE}.${BRANCH}.*" | grep -q .; then
+            echo "Tag for Chromium M${MILESTONE} (${CHROMIUM_BRANCH}) already exists:"
+            git tag -l "${MILESTONE}.${BRANCH}.*"
+            exit 0
+          fi
+
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "DRY_RUN=true: would dispatch build-and-release.yml for M${MILESTONE} (${CHROMIUM_BRANCH}, ${RELEASE_VERSION})."
+            exit 0
+          fi
+
+          echo "New Chromium Stable milestone detected! Dispatching build-and-release.yml for ${RELEASE_VERSION}..."
+          gh workflow run build-and-release.yml \
+            --ref main \
+            -f chromium_milestone="M${MILESTONE}" \
+            -f chromium_branch="${CHROMIUM_BRANCH}" \
+            -f release_version="${RELEASE_VERSION}" \
+            -f build_ios=true \
+            -f build_android=true

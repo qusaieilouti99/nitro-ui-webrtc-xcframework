@@ -1,0 +1,319 @@
+name: Build and Release Chromium WebRTC
+
+on:
+  workflow_dispatch:
+    inputs:
+      chromium_milestone:
+        description: 'Chromium milestone label (e.g. M159)'
+        required: true
+        default: 'M159'
+        type: string
+      chromium_branch:
+        description: 'Upstream WebRTC branch head (e.g. branch-heads/8154)'
+        required: true
+        default: 'branch-heads/8154'
+        type: string
+      release_version:
+        description: 'SemVer release & git tag version (e.g. 159.8154.0)'
+        required: true
+        default: '159.8154.0'
+        type: string
+      build_ios:
+        description: 'Build iOS WebRTC.xcframework + dSYMs'
+        required: false
+        default: true
+        type: boolean
+      build_android:
+        description: 'Build Android libwebrtc.aar (arm64-v8a, armeabi-v7a, x86_64)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-and-release-${{ inputs.release_version }}
+  cancel-in-progress: false
+
+jobs:
+  build-ios:
+    if: inputs.build_ios == true
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check environment and disk space
+        run: |
+          xcodebuild -version
+          python3 --version
+          df -h
+
+      - name: Build upstream Chromium WebRTC.xcframework (iOS)
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build-ios.sh patches/apply-ios-bridge-hooks.py
+          APPLY_BRIDGE_HOOKS=1 ./scripts/build-ios.sh "${{ inputs.chromium_branch }}" "$PWD/artifacts/ios"
+          if [ -d "$PWD/.webrtc-build-ios/src/.git" ]; then
+            CHROMIUM_SHA=$(git -C "$PWD/.webrtc-build-ios/src" rev-parse HEAD)
+          else
+            CHROMIUM_SHA=$(git ls-remote https://webrtc.googlesource.com/src "${{ inputs.chromium_branch }}" | awk '{print $1}')
+          fi
+          echo "$CHROMIUM_SHA" > "$PWD/artifacts/ios/WebRTC.xcframework.chromium-commit.txt"
+          mv "$PWD/artifacts/ios/BUILD_INFO.txt" "$PWD/artifacts/ios/BUILD_INFO_IOS.txt"
+          echo "Recorded upstream Chromium commit SHA: $CHROMIUM_SHA"
+
+      - name: Upload iOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: webrtc-ios-${{ inputs.release_version }}
+          compression-level: 0
+          retention-days: 7
+          path: |
+            artifacts/ios/WebRTC.xcframework.zip
+            artifacts/ios/WebRTC.xcframework.zip.sha256
+            artifacts/ios/WebRTC.xcframework.chromium-commit.txt
+            artifacts/ios/WebRTC.dSYMs.zip
+            artifacts/ios/WebRTC.dSYMs.zip.sha256
+            artifacts/ios/BUILD_INFO_IOS.txt
+
+  build-android:
+    if: inputs.build_android == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space for Chromium Android checkout
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Build upstream Chromium libwebrtc.aar (Android)
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build-android.sh patches/apply-android-bridge-hooks.py
+          APPLY_BRIDGE_HOOKS=1 ./scripts/build-android.sh "${{ inputs.chromium_branch }}" "$PWD/artifacts/android"
+          if [ -d "$PWD/.webrtc-build-android/src/.git" ]; then
+            CHROMIUM_SHA=$(git -C "$PWD/.webrtc-build-android/src" rev-parse HEAD)
+          else
+            CHROMIUM_SHA=$(git ls-remote https://webrtc.googlesource.com/src "${{ inputs.chromium_branch }}" | awk '{print $1}')
+          fi
+          echo "$CHROMIUM_SHA" > "$PWD/artifacts/android/libwebrtc.aar.chromium-commit.txt"
+          mv "$PWD/artifacts/android/BUILD_INFO.txt" "$PWD/artifacts/android/BUILD_INFO_ANDROID.txt"
+          echo "Recorded upstream Chromium commit SHA: $CHROMIUM_SHA"
+
+      - name: Upload Android build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: webrtc-android-${{ inputs.release_version }}
+          compression-level: 0
+          retention-days: 7
+          path: |
+            artifacts/android/libwebrtc.aar
+            artifacts/android/libwebrtc.aar.sha256
+            artifacts/android/libwebrtc.aar.chromium-commit.txt
+            artifacts/android/BUILD_INFO_ANDROID.txt
+
+  release:
+    needs: [build-ios, build-android]
+    if: >-
+      always() &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      (needs.build-ios.result == 'success' || needs.build-android.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download iOS artifacts
+        if: needs.build-ios.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: webrtc-ios-${{ inputs.release_version }}
+          path: release-assets
+
+      - name: Download Android artifacts
+        if: needs.build-android.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: webrtc-android-${{ inputs.release_version }}
+          path: release-assets
+
+      - name: Verify SHA-256 checksums, update Package.swift, and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          CHROMIUM_MILESTONE: ${{ inputs.chromium_milestone }}
+          CHROMIUM_BRANCH: ${{ inputs.chromium_branch }}
+        run: |
+          set -euo pipefail
+          ls -lh release-assets
+
+          IOS_CHECKSUM=""
+          DSYM_CHECKSUM=""
+          ANDROID_CHECKSUM=""
+          CHROMIUM_SHA=""
+          ASSETS=()
+
+          if [ -f release-assets/WebRTC.xcframework.zip ]; then
+            IOS_CHECKSUM=$(sha256sum release-assets/WebRTC.xcframework.zip | awk '{print $1}')
+            EXPECTED_IOS=$(awk '{print $1}' release-assets/WebRTC.xcframework.zip.sha256)
+            if [ "$IOS_CHECKSUM" != "$EXPECTED_IOS" ]; then
+              echo "iOS XCFramework SHA-256 mismatch: $IOS_CHECKSUM != $EXPECTED_IOS" >&2
+              exit 1
+            fi
+            CHROMIUM_SHA=$(tr -d '[:space:]' < release-assets/WebRTC.xcframework.chromium-commit.txt)
+            ASSETS+=(
+              release-assets/WebRTC.xcframework.zip
+              release-assets/WebRTC.xcframework.zip.sha256
+              release-assets/WebRTC.xcframework.chromium-commit.txt
+              release-assets/BUILD_INFO_IOS.txt
+            )
+            if [ -f release-assets/WebRTC.dSYMs.zip ]; then
+              DSYM_CHECKSUM=$(sha256sum release-assets/WebRTC.dSYMs.zip | awk '{print $1}')
+              EXPECTED_DSYM=$(awk '{print $1}' release-assets/WebRTC.dSYMs.zip.sha256)
+              if [ "$DSYM_CHECKSUM" != "$EXPECTED_DSYM" ]; then
+                echo "iOS dSYMs SHA-256 mismatch: $DSYM_CHECKSUM != $EXPECTED_DSYM" >&2
+                exit 1
+              fi
+              ASSETS+=(
+                release-assets/WebRTC.dSYMs.zip
+                release-assets/WebRTC.dSYMs.zip.sha256
+              )
+            fi
+          fi
+
+          if [ -f release-assets/libwebrtc.aar ]; then
+            ANDROID_CHECKSUM=$(sha256sum release-assets/libwebrtc.aar | awk '{print $1}')
+            EXPECTED_ANDROID=$(awk '{print $1}' release-assets/libwebrtc.aar.sha256)
+            if [ "$ANDROID_CHECKSUM" != "$EXPECTED_ANDROID" ]; then
+              echo "Android AAR SHA-256 mismatch: $ANDROID_CHECKSUM != $EXPECTED_ANDROID" >&2
+              exit 1
+            fi
+            if [ -z "$CHROMIUM_SHA" ]; then
+              CHROMIUM_SHA=$(tr -d '[:space:]' < release-assets/libwebrtc.aar.chromium-commit.txt)
+            fi
+            ASSETS+=(
+              release-assets/libwebrtc.aar
+              release-assets/libwebrtc.aar.sha256
+              release-assets/libwebrtc.aar.chromium-commit.txt
+              release-assets/BUILD_INFO_ANDROID.txt
+            )
+          fi
+
+          if [ -n "$IOS_CHECKSUM" ]; then
+            cat > Package.swift <<EOF
+          // swift-tools-version: 5.9
+          import PackageDescription
+
+          let package = Package(
+            name: "WebRTC",
+            platforms: [.iOS(.v16), .macOS(.v13)],
+            products: [
+              .library(name: "WebRTC", targets: ["WebRTC"]),
+            ],
+            targets: [
+              .binaryTarget(
+                name: "WebRTC",
+                url: "https://github.com/${{ github.repository }}/releases/download/${RELEASE_VERSION}/WebRTC.xcframework.zip",
+                checksum: "${IOS_CHECKSUM}"
+              ),
+            ]
+          )
+          EOF
+            # Remove accidental leading indentation from heredoc
+            sed -i 's/^          //' Package.swift
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if ! git diff --quiet Package.swift; then
+              git add Package.swift
+              git commit -m "release: Chromium ${CHROMIUM_MILESTONE} (${RELEASE_VERSION})"
+              git push origin HEAD:main
+            fi
+          fi
+
+          TARGET_SHA=$(git rev-parse HEAD)
+
+          {
+            echo "Upstream Chromium WebRTC **${CHROMIUM_MILESTONE}** (\`${CHROMIUM_BRANCH}\`, commit \`${CHROMIUM_SHA}\`) with minimal, additive C-ABI plugin bridges:"
+            echo "- \`NitroFrameCryptorBridge\` v1/v2 (magic \`0x4E574331\` / \`'NWC1'\`)"
+            echo "- \`NitroEncodedFrameTransformerBridge\` v1 (magic \`0x4E575431\` / \`'NWT1'\`)"
+            echo ""
+            echo "### Artifacts & SHA-256"
+            if [ -n "$IOS_CHECKSUM" ]; then
+              echo "- \`WebRTC.xcframework.zip\`: \`${IOS_CHECKSUM}\` (symbol export isolated: \`rtc_enable_symbol_export=false\`)"
+            fi
+            if [ -n "$DSYM_CHECKSUM" ]; then
+              echo "- \`WebRTC.dSYMs.zip\`: \`${DSYM_CHECKSUM}\`"
+            fi
+            if [ -n "$ANDROID_CHECKSUM" ]; then
+              echo "- \`libwebrtc.aar\`: \`${ANDROID_CHECKSUM}\` (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\` + bundled R8/ProGuard rules)"
+            fi
+            if [ -n "$IOS_CHECKSUM" ]; then
+              echo ""
+              echo "### SwiftPM Binary Target"
+              echo '```swift'
+              echo '.binaryTarget('
+              echo '  name: "WebRTC",'
+              echo "  url: \"https://github.com/${{ github.repository }}/releases/download/${RELEASE_VERSION}/WebRTC.xcframework.zip\","
+              echo "  checksum: \"${IOS_CHECKSUM}\""
+              echo ')'
+              echo '```'
+            fi
+          } > release-notes.md
+
+          if gh release view "${RELEASE_VERSION}" >/dev/null 2>&1; then
+            # Never pass --clobber so existing checksummed binaries remain immutable.
+            gh release upload "${RELEASE_VERSION}" "${ASSETS[@]}"
+          else
+            gh release create "${RELEASE_VERSION}" \
+              --target "${TARGET_SHA}" \
+              --title "Chromium WebRTC ${CHROMIUM_MILESTONE} (${RELEASE_VERSION} — iOS & Android)" \
+              --notes-file release-notes.md \
+              "${ASSETS[@]}"
+          fi
+
+  publish-maven-central:
+    needs: [build-android, release]
+    if: inputs.build_android == true && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: webrtc-android-${{ inputs.release_version }}
+          path: release-assets
+
+      - name: Publish Android AAR to Maven Central (when configured)
+        env:
+          MAVEN_CENTRAL_TOKEN: ${{ secrets.MAVEN_CENTRAL_TOKEN }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MAVEN_CENTRAL_TOKEN:-}" ]; then
+            echo "Skipping Maven Central publish: MAVEN_CENTRAL_TOKEN secret is not configured."
+            exit 0
+          fi
+          if [ -n "${GPG_PRIVATE_KEY:-}" ]; then
+            printf '%s\n' "${GPG_PRIVATE_KEY}" | gpg --batch --import
+          fi
+          chmod +x maven/publish-maven-central.sh
+          ./maven/publish-maven-central.sh "${RELEASE_VERSION}" "release-assets/libwebrtc.aar"
