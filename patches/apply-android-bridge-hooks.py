@@ -892,6 +892,98 @@ def patch_cc(
     print(f"Patched JNI C++: {path}")
 
 
+def patch_build_gn(path: Path) -> None:
+    """Fix upstream Chromium M151+ jni_zero packaging in sdk/android/BUILD.gn.
+
+    In M151+, WebRTC migrated Android JNI to jni_zero (`@NativeMethods`), which splits
+    generated `*Jni.class` stubs into separate `:generated_*_jni_java` targets and generates
+    `org.jni_zero.GEN_JNI` + `J.N` via `:libjingle_peerconnection_so__jni_registration`.
+    Upstream `dist_jar("libwebrtc")` still sets `direct_deps_only = true` and omits the
+    JNI registration jar, leaving standalone `libwebrtc.aar` builds missing `*Jni` and `J.N`.
+    """
+    text = path.read_text(encoding="utf-8")
+    if "libwebrtc_jni_registration_java" in text:
+        print(f"Already patched jni_zero AAR packaging: {path}")
+        return
+    if "third_party/jni_zero" not in text:
+        print(f"Skipping jni_zero BUILD.gn patch (legacy pre-jni_zero branch): {path}")
+        return
+
+    # 1. Insert `libwebrtc_jni_registration_java` right before `dist_jar("libwebrtc")`.
+    dist_marker = '  dist_jar("libwebrtc") {'
+    if dist_marker not in text:
+        raise RuntimeError(f'Could not find `{dist_marker}` in {path}')
+
+    reg_target = (
+        '  rtc_android_library("libwebrtc_jni_registration_java") {\n'
+        '    srcjar_deps = [ ":libjingle_peerconnection_so__jni_registration" ]\n'
+        '    deps = [ "//third_party/jni_zero:gendeps_java" ]\n'
+        '  }\n\n'
+    )
+    text = text.replace(dist_marker, reg_target + dist_marker, 1)
+
+    # 2. Switch `dist_jar("libwebrtc")` to collect transitive jni_zero / `*Jni` jars,
+    #    exclude AndroidX/Kotlin/META-INF so apps never hit duplicate classes, and include
+    #    `:libwebrtc_jni_registration_java` (`org.jni_zero.GEN_JNI` + `J.N`).
+    dist_start = text.index(dist_marker)
+    dist_end = text.index("\n  }\n", dist_start) + len("\n  }\n")
+    dist_block = text[dist_start:dist_end]
+
+    if "direct_deps_only = true" not in dist_block:
+        raise RuntimeError(f'Expected `direct_deps_only = true` inside dist_jar("libwebrtc") in {path}')
+    dist_block = dist_block.replace(
+        "    direct_deps_only = true",
+        "    direct_deps_only = false\n"
+        "    jar_excluded_patterns = [\n"
+        '      "androidx/*",\n'
+        '      "kotlin/*",\n'
+        '      "kotlinx/*",\n'
+        '      "org/intellij/*",\n'
+        '      "org/jetbrains/*",\n'
+        '      "META-INF/*",\n'
+        "    ]",
+        1,
+    )
+    if '":libwebrtc_jni_registration_java"' not in dist_block:
+        deps_close = dist_block.rfind("    ]")
+        if deps_close == -1:
+            raise RuntimeError(f'Could not locate deps list end in dist_jar("libwebrtc") in {path}')
+        dist_block = (
+            dist_block[:deps_close]
+            + '      ":libwebrtc_jni_registration_java",\n'
+            + dist_block[deps_close:]
+        )
+    text = text[:dist_start] + dist_block + text[dist_end:]
+
+    # 3. Ensure `:libaom_av1_encoder_jni` and `:libaom_av1_encoder_java` are registered in
+    #    `libjingle_peerconnection_so` whenever `libaom_av1_encoder_java` is shipped in
+    #    `libwebrtc`, so `LibaomAv1EncoderJni` has matching native symbols in `J.N`.
+    so_marker = '  rtc_shared_library("libjingle_peerconnection_so") {'
+    if so_marker in text and '":libaom_av1_encoder_java"' in dist_block and 'rtc_library("libaom_av1_encoder_jni")' in text:
+        so_start = text.index(so_marker)
+        so_end = text.index("\n  }\n", so_start) + len("\n  }\n")
+        so_block = text[so_start:so_end]
+        if '":libaom_av1_encoder_jni"' not in so_block and '":dav1d_av1_jni",' in so_block:
+            so_block = so_block.replace(
+                '      ":dav1d_av1_jni",\n',
+                '      ":dav1d_av1_jni",\n      ":libaom_av1_encoder_jni",\n',
+                1,
+            )
+        if '":libaom_av1_encoder_java"' not in so_block and 'java_targets = [ ":libjingle_peerconnection_metrics_default_java" ]' in so_block:
+            so_block = so_block.replace(
+                '    java_targets = [ ":libjingle_peerconnection_metrics_default_java" ]',
+                '    java_targets = [\n'
+                '      ":libjingle_peerconnection_metrics_default_java",\n'
+                '      ":libaom_av1_encoder_java",\n'
+                '    ]',
+                1,
+            )
+        text = text[:so_start] + so_block + text[so_end:]
+
+    path.write_text(text, encoding="utf-8")
+    print(f"Patched jni_zero AAR packaging: {path}")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         print("Usage: apply-android-bridge-hooks.py <chromium-webrtc-src-dir>", file=sys.stderr)
@@ -902,8 +994,9 @@ def main() -> None:
     sender_cc = src / "sdk/android/src/jni/pc/rtp_sender.cc"
     receiver_java = src / "sdk/android/api/org/webrtc/RtpReceiver.java"
     receiver_cc = src / "sdk/android/src/jni/pc/rtp_receiver.cc"
+    build_gn = src / "sdk/android/BUILD.gn"
 
-    for p in (sender_java, sender_cc, receiver_java, receiver_cc):
+    for p in (sender_java, sender_cc, receiver_java, receiver_cc, build_gn):
         if not p.exists():
             raise FileNotFoundError(f"Expected upstream WebRTC file not found: {p}")
 
@@ -959,6 +1052,7 @@ def main() -> None:
         build_receiver_bridge_cpp(common),
         build_receiver_jni_methods(has_set_frame_transformer),
     )
+    patch_build_gn(build_gn)
     print(
         "Successfully applied nitro-ui-webrtc Android FrameCryptor v2 + FrameTransformer v1 bridge hooks!"
     )

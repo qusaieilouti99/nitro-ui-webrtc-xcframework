@@ -45,10 +45,11 @@ python3 tools_webrtc/android/build_aar.py \
   --extra-gn-args 'is_java_debug=false rtc_include_tests=false rtc_build_examples=false'
 
 # Bundle consumer ProGuard / R8 keep rules inside libwebrtc.aar so release minification
-# never strips JNI callbacks, jni_zero stubs, or WebRTC public classes.
+# never strips JNI callbacks, jni_zero stubs, J.N native dispatchers, or WebRTC public classes.
 PROGUARD_TMP="$(mktemp -d)"
 cat > "$PROGUARD_TMP/proguard.txt" <<'EOF'
 # Keep upstream Chromium WebRTC Java classes and JNI entrypoints intact under R8/ProGuard.
+-keep class J.N { *; }
 -keep class org.webrtc.** { *; }
 -keep interface org.webrtc.** { *; }
 -keep class org.jni_zero.** { *; }
@@ -66,6 +67,41 @@ cat > "$PROGUARD_TMP/proguard.txt" <<'EOF'
 EOF
 (cd "$PROGUARD_TMP" && zip -u "$OUT_DIR/libwebrtc.aar" proguard.txt)
 rm -rf "$PROGUARD_TMP"
+
+# Verify that classes.jar includes jni_zero proxy classes (*Jni), GEN_JNI, and J.N,
+# and does not accidentally bundle AndroidX or Kotlin classes.
+python3 - "$OUT_DIR/libwebrtc.aar" <<'PY'
+import sys, zipfile, io
+
+aar_path = sys.argv[1]
+with zipfile.ZipFile(aar_path, "r") as aar:
+    classes_bytes = aar.read("classes.jar")
+with zipfile.ZipFile(io.BytesIO(classes_bytes), "r") as jar:
+    names = set(jar.namelist())
+
+uses_jni_zero = "org/jni_zero/NativeMethods.class" in names
+if uses_jni_zero:
+    required = [
+        "J/N.class",
+        "org/jni_zero/GEN_JNI.class",
+        "org/jni_zero/CommonApisJni.class",
+        "org/jni_zero/JniZeroJni.class",
+        "org/webrtc/PeerConnectionJni.class",
+        "org/webrtc/RtpSenderJni.class",
+        "org/webrtc/RtpReceiverJni.class",
+        "org/webrtc/VideoTrackJni.class",
+        "org/webrtc/LibaomAv1EncoderJni.class",
+    ]
+    missing = [c for c in required if c not in names]
+    if missing:
+        raise SystemExit(f"FATAL: libwebrtc.aar classes.jar is missing jni_zero classes: {missing}")
+
+forbidden = sorted(n for n in names if n.startswith(("androidx/", "kotlin/", "kotlinx/")))
+if forbidden:
+    raise SystemExit(f"FATAL: libwebrtc.aar classes.jar unexpectedly bundles third-party classes: {forbidden[:10]}")
+
+print(f"Verified libwebrtc.aar classes.jar ({len(names)} entries, jni_zero={uses_jni_zero})")
+PY
 
 (cd "$OUT_DIR" && shasum -a 256 libwebrtc.aar > libwebrtc.aar.sha256)
 
