@@ -10,8 +10,8 @@ let package = Package(
   targets: [
     .binaryTarget(
       name: "WebRTC",
-      url: "https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-M150-e2ee/WebRTC.xcframework.zip",
-      checksum: "f70f1954a7bf69ed346e043abd9ab83afbe0cd162f2c68e243bdcfe4f37918ea"
+      url: "https://github.com/qusaieilouti99/nitro-ui-webrtc/releases/download/webrtc-M150-v2-e2ee/WebRTC.xcframework.zip",
+      checksum: "376aa83fe7c52dbdc2fe388be2158953af42413b1c531b31b725c9d28e48a9dc"
     ),
   ]
 )
