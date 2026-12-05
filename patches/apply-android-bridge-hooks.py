@@ -914,8 +914,13 @@ def patch_build_gn(path: Path) -> None:
     if dist_marker not in text:
         raise RuntimeError(f'Could not find `{dist_marker}` in {path}')
 
+    # Use `java_library` (not `rtc_android_library`/`android_library`) because Chromium's
+    # `android_library` template automatically strips `*/*GEN_JNI.class` whenever `srcjar_deps`
+    # matches `*jni*`. We need BOTH `org/jni_zero/GEN_JNI.class` and `J/N.class` in the AAR.
     reg_target = (
-        '  rtc_android_library("libwebrtc_jni_registration_java") {\n'
+        '  java_library("libwebrtc_jni_registration_java") {\n'
+        '    supports_android = true\n'
+        '    requires_android = true\n'
         '    srcjar_deps = [ ":libjingle_peerconnection_so__jni_registration" ]\n'
         '    deps = [ "//third_party/jni_zero:gendeps_java" ]\n'
         '  }\n\n'
