@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Upstream Chromium WebRTC iOS XCFramework builder with minimal, additive C-ABI plugin bridges
-# (NitroFrameCryptorBridge v1+v2 & NitroEncodedFrameTransformerBridge v1).
+# (NitroFrameCryptorBridge v1+v2, NitroEncodedFrameTransformerBridge v1 & NitroAudioBridge v1).
 #
 # Usage: ./scripts/build-ios.sh <chromium-branch-head> [output-dir]
 # Example: ./scripts/build-ios.sh branch-heads/8154 ./out/ios
@@ -14,6 +14,7 @@ APPLY_BRIDGE_HOOKS="${APPLY_BRIDGE_HOOKS:-${APPLY_E2EE_HOOKS:-1}}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PATCH_SCRIPT="$REPO_ROOT/patches/apply-ios-bridge-hooks.py"
+AUDIO_PATCH_SCRIPT="$REPO_ROOT/patches/apply-audio-bridge-hooks.py"
 
 mkdir -p "$WORK_DIR" "$OUT_DIR"
 
@@ -35,8 +36,9 @@ gclient sync --with_branch_heads --nohooks --jobs 8
 gclient runhooks
 
 if [ "$APPLY_BRIDGE_HOOKS" = "1" ]; then
-  echo "Applying nitro-ui-webrtc iOS FrameCryptor v2 + FrameTransformer v1 bridge hooks..."
+  echo "Applying nitro-ui-webrtc iOS FrameCryptor v2 + FrameTransformer v1 + AudioBridge v1 hooks..."
   python3 "$PATCH_SCRIPT" "$WORK_DIR/src"
+  python3 "$AUDIO_PATCH_SCRIPT" "$WORK_DIR/src" --platform ios
 fi
 
 # NOTE: Intentionally omit `rtc_enable_symbol_export=true` so Chromium's internal BoringSSL,
@@ -81,6 +83,7 @@ chromium_commit=${CHROMIUM_COMMIT}
 apply_bridge_hooks=${APPLY_BRIDGE_HOOKS}
 frame_cryptor_abi_version=2
 frame_transformer_abi_version=1
+audio_bridge_abi_version=1
 rtc_enable_symbol_export=false
 enable_dsyms=true
 built_at_utc=$(date -u +"%Y-%m-%dT%H:%M:%SZ")

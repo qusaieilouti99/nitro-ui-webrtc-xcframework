@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Upstream Chromium WebRTC Android AAR builder (requires Linux x86_64 host) with minimal,
-# additive C-ABI plugin bridges (NitroFrameCryptorBridge v1+v2 & NitroEncodedFrameTransformerBridge v1).
+# additive C-ABI plugin bridges (NitroFrameCryptorBridge v1+v2, NitroEncodedFrameTransformerBridge v1 & NitroAudioBridge v1).
 #
 # Usage: ./scripts/build-android.sh <chromium-branch-head> [output-dir]
 # Example: ./scripts/build-android.sh branch-heads/8154 ./out/android
@@ -12,6 +12,7 @@ OUT_DIR="${2:-$(pwd)/out/android}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PATCH_SCRIPT="$REPO_ROOT/patches/apply-android-bridge-hooks.py"
+AUDIO_PATCH_SCRIPT="$REPO_ROOT/patches/apply-audio-bridge-hooks.py"
 WORK_DIR="${WORK_DIR:-$(pwd)/.webrtc-build-android}"
 APPLY_BRIDGE_HOOKS="${APPLY_BRIDGE_HOOKS:-${APPLY_E2EE_HOOKS:-1}}"
 
@@ -34,8 +35,9 @@ CHROMIUM_COMMIT="$(git rev-parse HEAD)"
 gclient sync --with_branch_heads --jobs 8
 
 if [ "$APPLY_BRIDGE_HOOKS" = "1" ]; then
-  echo "Applying nitro-ui-webrtc Android FrameCryptor v2 + FrameTransformer v1 bridge hooks..."
+  echo "Applying nitro-ui-webrtc Android FrameCryptor v2 + FrameTransformer v1 + AudioBridge v1 hooks..."
   python3 "$PATCH_SCRIPT" "$WORK_DIR/src"
+  python3 "$AUDIO_PATCH_SCRIPT" "$WORK_DIR/src" --platform android
 fi
 
 python3 tools_webrtc/android/build_aar.py \
@@ -87,6 +89,7 @@ if uses_jni_zero:
         "org/jni_zero/CommonApisJni.class",
         "org/jni_zero/JniZeroJni.class",
         "org/webrtc/PeerConnectionJni.class",
+        "org/webrtc/PeerConnectionFactoryJni.class",
         "org/webrtc/RtpSenderJni.class",
         "org/webrtc/RtpReceiverJni.class",
         "org/webrtc/VideoTrackJni.class",
@@ -112,6 +115,7 @@ chromium_commit=${CHROMIUM_COMMIT}
 apply_bridge_hooks=${APPLY_BRIDGE_HOOKS}
 frame_cryptor_abi_version=2
 frame_transformer_abi_version=1
+audio_bridge_abi_version=1
 bundled_proguard=true
 built_at_utc=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 EOF

@@ -14,9 +14,9 @@ on:
         default: 'branch-heads/8154'
         type: string
       release_version:
-        description: 'SemVer release & git tag version (e.g. 159.8154.0)'
+        description: 'SemVer release & git tag version (e.g. 159.8154.2)'
         required: true
-        default: '159.8154.0'
+        default: '159.8154.2'
         type: string
       build_ios:
         description: 'Build iOS WebRTC.xcframework + dSYMs'
@@ -54,7 +54,7 @@ jobs:
       - name: Build upstream Chromium WebRTC.xcframework (iOS)
         run: |
           set -euo pipefail
-          chmod +x scripts/build-ios.sh patches/apply-ios-bridge-hooks.py
+          chmod +x scripts/build-ios.sh patches/apply-ios-bridge-hooks.py patches/apply-audio-bridge-hooks.py
           APPLY_BRIDGE_HOOKS=1 ./scripts/build-ios.sh "${{ inputs.chromium_branch }}" "$PWD/artifacts/ios"
           if [ -d "$PWD/.webrtc-build-ios/src/.git" ]; then
             CHROMIUM_SHA=$(git -C "$PWD/.webrtc-build-ios/src" rev-parse HEAD)
@@ -95,7 +95,7 @@ jobs:
       - name: Build upstream Chromium libwebrtc.aar (Android)
         run: |
           set -euo pipefail
-          chmod +x scripts/build-android.sh patches/apply-android-bridge-hooks.py
+          chmod +x scripts/build-android.sh patches/apply-android-bridge-hooks.py patches/apply-audio-bridge-hooks.py
           APPLY_BRIDGE_HOOKS=1 ./scripts/build-android.sh "${{ inputs.chromium_branch }}" "$PWD/artifacts/android"
           if [ -d "$PWD/.webrtc-build-android/src/.git" ]; then
             CHROMIUM_SHA=$(git -C "$PWD/.webrtc-build-android/src" rev-parse HEAD)
@@ -248,6 +248,7 @@ jobs:
             echo "Upstream Chromium WebRTC **${CHROMIUM_MILESTONE}** (\`${CHROMIUM_BRANCH}\`, commit \`${CHROMIUM_SHA}\`) with minimal, additive C-ABI plugin bridges:"
             echo "- \`NitroFrameCryptorBridge\` v1/v2 (magic \`0x4E574331\` / \`'NWC1'\`)"
             echo "- \`NitroEncodedFrameTransformerBridge\` v1 (magic \`0x4E575431\` / \`'NWT1'\`)"
+            echo "- \`NitroAudioBridge\` v1 (magic \`0x4E574131\` / \`'NWA1'\`)"
             echo ""
             echo "### Artifacts & SHA-256"
             if [ -n "$IOS_CHECKSUM" ]; then
