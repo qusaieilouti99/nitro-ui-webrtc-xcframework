@@ -48,7 +48,7 @@ Download `libwebrtc.aar` (and verify `libwebrtc.aar.sha256`) from [GitHub Releas
 
 ## Automation
 
-- [`.github/workflows/build-and-release.yml`](.github/workflows/build-and-release.yml): Builds iOS (`macos-15`) and Android (`ubuntu-latest`) in parallel from the same Chromium `branch-heads/*`, verifies SHA-256 checksums, updates `Package.swift`, tags `<milestone>.<branch>.<patch>`, publishes GitHub Release assets, and optionally publishes to Maven Central when `MAVEN_CENTRAL_TOKEN` is configured.
+- [`.github/workflows/build-and-release.yml`](.github/workflows/build-and-release.yml): Builds iOS (`macos-15`) and Android (`ubuntu-latest`) in parallel from the same Chromium `branch-heads/*`, verifies SHA-256 checksums, updates `Package.swift` on a `release/<version>` branch, tags `<milestone>.<branch>.<patch>` there, publishes GitHub Release assets (only when every platform asked for was built), and optionally publishes to Maven Central when `MAVEN_CENTRAL_TOKEN` is configured.
 - [`.github/workflows/sync-chromium-stable.yml`](.github/workflows/sync-chromium-stable.yml): Runs biweekly against ChromiumDash to detect new Chromium Stable milestones and dispatch `build-and-release.yml` automatically.
 
 ## Local Builds
