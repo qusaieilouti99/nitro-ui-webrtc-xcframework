@@ -120,11 +120,13 @@ jobs:
 
   release:
     needs: [build-ios, build-android]
+    # Every platform asked for must have been built: a job no runner picked up counts as neither
+    # failed nor cancelled here, and 160.8195.0 went out without iOS.
     if: >-
-      always() &&
-      !contains(needs.*.result, 'failure') &&
-      !contains(needs.*.result, 'cancelled') &&
-      (needs.build-ios.result == 'success' || needs.build-android.result == 'success')
+      !cancelled() &&
+      (inputs.build_ios || inputs.build_android) &&
+      (!inputs.build_ios || needs.build-ios.result == 'success') &&
+      (!inputs.build_android || needs.build-android.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -154,9 +156,20 @@ jobs:
           RELEASE_VERSION: ${{ inputs.release_version }}
           CHROMIUM_MILESTONE: ${{ inputs.chromium_milestone }}
           CHROMIUM_BRANCH: ${{ inputs.chromium_branch }}
+          BUILD_IOS: ${{ inputs.build_ios }}
+          BUILD_ANDROID: ${{ inputs.build_android }}
         run: |
           set -euo pipefail
           ls -lh release-assets
+
+          if [ "$BUILD_IOS" = "true" ] && [ ! -f release-assets/WebRTC.xcframework.zip ]; then
+            echo "iOS was asked for but not built: nothing is published" >&2
+            exit 1
+          fi
+          if [ "$BUILD_ANDROID" = "true" ] && [ ! -f release-assets/libwebrtc.aar ]; then
+            echo "Android was asked for but not built: nothing is published" >&2
+            exit 1
+          fi
 
           IOS_CHECKSUM=""
           DSYM_CHECKSUM=""
@@ -238,11 +251,18 @@ jobs:
             if ! git diff --quiet Package.swift; then
               git add Package.swift
               git commit -m "release: Chromium ${CHROMIUM_MILESTONE} (${RELEASE_VERSION})"
-              git push origin HEAD:main
+              # main takes changes by pull request only. SwiftPM reads Package.swift at the tag,
+              # which is made on this commit.
+              git push --force origin "HEAD:refs/heads/release/${RELEASE_VERSION}"
+              echo "To update main: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/main...release/${RELEASE_VERSION}" >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
 
           TARGET_SHA=$(git rev-parse HEAD)
+
+          PLATFORMS="iOS & Android"
+          if [ -z "$ANDROID_CHECKSUM" ]; then PLATFORMS="iOS"; fi
+          if [ -z "$IOS_CHECKSUM" ]; then PLATFORMS="Android"; fi
 
           {
             echo "Upstream Chromium WebRTC **${CHROMIUM_MILESTONE}** (\`${CHROMIUM_BRANCH}\`, commit \`${CHROMIUM_SHA}\`) with minimal, additive C-ABI plugin bridges:"
@@ -279,7 +299,7 @@ jobs:
           else
             gh release create "${RELEASE_VERSION}" \
               --target "${TARGET_SHA}" \
-              --title "Chromium WebRTC ${CHROMIUM_MILESTONE} (${RELEASE_VERSION} — iOS & Android)" \
+              --title "Chromium WebRTC ${CHROMIUM_MILESTONE} (${RELEASE_VERSION} — ${PLATFORMS})" \
               --notes-file release-notes.md \
               "${ASSETS[@]}"
           fi
