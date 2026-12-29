@@ -13,6 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PATCH_SCRIPT="$REPO_ROOT/patches/apply-android-bridge-hooks.py"
 AUDIO_PATCH_SCRIPT="$REPO_ROOT/patches/apply-audio-bridge-hooks.py"
+SIMULCAST_PATCH_SCRIPT="$REPO_ROOT/patches/apply-android-simulcast-hooks.py"
 WORK_DIR="${WORK_DIR:-$(pwd)/.webrtc-build-android}"
 APPLY_BRIDGE_HOOKS="${APPLY_BRIDGE_HOOKS:-${APPLY_E2EE_HOOKS:-1}}"
 
@@ -38,6 +39,7 @@ if [ "$APPLY_BRIDGE_HOOKS" = "1" ]; then
   echo "Applying nitro-ui-webrtc Android FrameCryptor v2 + FrameTransformer v1 + AudioBridge v1 hooks..."
   python3 "$PATCH_SCRIPT" "$WORK_DIR/src"
   python3 "$AUDIO_PATCH_SCRIPT" "$WORK_DIR/src" --platform android
+  python3 "$SIMULCAST_PATCH_SCRIPT" "$WORK_DIR/src"
 fi
 
 python3 tools_webrtc/android/build_aar.py \
@@ -94,6 +96,8 @@ if uses_jni_zero:
         "org/webrtc/RtpReceiverJni.class",
         "org/webrtc/VideoTrackJni.class",
         "org/webrtc/LibaomAv1EncoderJni.class",
+        "org/webrtc/SimulcastVideoEncoder.class",
+        "org/webrtc/SimulcastVideoEncoderJni.class",
     ]
     missing = [c for c in required if c not in names]
     if missing:

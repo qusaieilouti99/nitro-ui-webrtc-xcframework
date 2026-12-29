@@ -6,7 +6,7 @@ Builds **upstream Chromium WebRTC** for both **iOS (`WebRTC.xcframework` + dSYMs
 
 ## Additive C-ABI Plugin Bridges
 
-Upstream Chromium WebRTC's media, ICE, DTLS/SRTP, congestion control, and codec pipelines are untouched. Our build scripts apply three small, additive SDK wrapper patches (`patches/apply-ios-bridge-hooks.py`, `patches/apply-android-bridge-hooks.py`, and `patches/apply-audio-bridge-hooks.py`) exposing:
+Upstream Chromium WebRTC's media, ICE, DTLS/SRTP, congestion control, and codec pipelines are untouched. Our build scripts apply small, additive SDK wrapper patches (`patches/apply-ios-bridge-hooks.py`, `patches/apply-android-bridge-hooks.py`, `patches/apply-audio-bridge-hooks.py`, and `patches/apply-android-simulcast-hooks.py`) exposing:
 
 1. **`NitroFrameCryptorBridge` (v1 + v2, magic `0x4E574331` / `'NWC1'`)**
    - iOS: `-[RTCRtpSender setNativeFrameEncryptorPointer:]` and `-[RTCRtpReceiver setNativeFrameDecryptorPointer:]`
@@ -20,6 +20,10 @@ Upstream Chromium WebRTC's media, ICE, DTLS/SRTP, congestion control, and codec 
    - iOS: `-[RTCPeerConnectionFactory setNitroAudioBridgePointer:]`
    - Android: `PeerConnectionFactory.setNitroAudioBridgePointer(long)`
    - Installs lightweight `webrtc::CustomProcessing` adapters on `webrtc::BuiltinAudioProcessingBuilder` (`SetCapturePostProcessing` after AEC + `SetRenderPreProcessing` on playout) with a lock-free null fast-path and `try_retain`/`retain`/`release` ref-counting.
+4. **`SimulcastVideoEncoder` (Android)**
+   - `new SimulcastVideoEncoder(hardwareFactory, softwareFactoryOrNull, codecInfo)`
+   - Makes Chromium's own `webrtc::SimulcastEncoderAdapter` available to Java encoder factories, so a hardware encoder can send H264 or VP8 in several sizes. Upstream's Java SDK has no way to create it, and an H264 sender with three encodings sends only the first.
+   - The encoders that `hardwareFactory` creates must scale each frame to the size given to `initEncode`, run on a thread of their own, and report a resolution alignment of 1.
 
 ## iOS Symbol Isolation
 
